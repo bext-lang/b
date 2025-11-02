@@ -18,30 +18,10 @@ use crate::arena::{self, Arena};
 use crate::targets::TargetAPI;
 use crate::params::*;
 
-// TODO: does this have to be a macro?
-macro_rules! instr_enum {
-    (enum $n:ident { $($instr:ident),* }) => {
-        #[derive(Clone, Copy)]
-        #[repr(u8)]
-        pub enum $n {
-            $($instr),*,
-            COUNT
-        }
 
-        // TODO: maybe not search linearly, if this is too slow
-        pub unsafe fn instr_from_string(s: *const c_char) -> Option<Instr> {
-            $(
-                let curr = c!(stringify!($instr));
-                if (strcmp(s, curr) == 0) {
-                    return Some($n::$instr);
-                }
-            )*
-            return None;
-        }
-    }
-}
-
-instr_enum! {
+enum_with_order! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(u8)]
     enum Instr {
         ADC,
         AND,
@@ -70,33 +50,45 @@ instr_enum! {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum AddrMode {
-    IMM = 0,
-    ZP,
-    ZP_X,
-    ZP_Y,
-    ABS,
-    ABS_X,
-    ABS_Y,
-    IND_X,
-    IND_Y,
-
-    ACC,
-    REL,
-    IND,
-    IMPL, // implied, no arg
-
-    COUNT
+// TODO: maybe not search linearly, if this is too slow
+pub unsafe fn instr_from_string(s: *const c_char) -> Option<Instr> {
+    for i in 0..Instr::VARIANT_COUNT {
+        let curr: *const c_char = (*Instr::NAMES_SLICE)[i];
+        if strcmp(s, curr) == 0 {
+            return Some((*Instr::ORDER_SLICE)[i]);
+        }
+    }
+    return None;
 }
+
+enum_with_order! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[repr(u8)]
+    enum AddrMode {
+        IMM = 0,
+        ZP,
+        ZP_X,
+        ZP_Y,
+        ABS,
+        ABS_X,
+        ABS_Y,
+        IND_X,
+        IND_Y,
+
+        ACC,
+        REL,
+        IND,
+        IMPL, // implied, no arg
+    }
+}
+
 use Instr::*;
 use AddrMode::*;
 
 // TODO: we currently use 0xFF for invalid opcode, because Some() and None
 // make this table way too big/hard to read
 const INVL: u8 = 0xFF;
-const OPCODES: [[u8; AddrMode::COUNT as usize]; Instr::COUNT as usize] =
+const OPCODES: [[u8; AddrMode::VARIANT_COUNT]; Instr::VARIANT_COUNT] =
        [// IMM    ZP    ZP_X   ZP_Y,  ABS   ABS_X  ABS_Y  IND_X  IND_Y   ACC    REL   IND, IMPL
 /*ADC*/[  0x69,  0x65,  0x75,  INVL, 0x6D,  0x7D,  0x79,  0x61,  0x71,  INVL,  INVL, INVL, INVL],
 /*AND*/[  0x29,  0x25,  0x35,  INVL, 0x2D,  0x3D,  0x39,  0x21,  0x31,  INVL,  INVL, INVL, INVL],
