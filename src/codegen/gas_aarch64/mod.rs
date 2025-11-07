@@ -127,7 +127,7 @@ pub unsafe fn load_arg_to_reg(arg: Arg, reg: *const c_char, output: *mut String_
     };
 }
 
-pub unsafe fn generate_function(name: *const c_char, _name_loc: Loc, params_count: usize, auto_vars_count: usize, os: Os, variadics: *const [(*const c_char, Variadic)], body: *const [OpWithLocation], output: *mut String_Builder) {
+pub unsafe fn generate_function(name: *const c_char, _name_loc: Loc, params_count: usize, auto_vars_count: usize, os: Os, variadics: Array<(*const c_char, Variadic)>, body: Array<OpWithLocation>, output: *mut String_Builder) {
     let stack_size = align_bytes(auto_vars_count*8, 16);
     match os {
         Os::Linux => {
@@ -163,8 +163,7 @@ pub unsafe fn generate_function(name: *const c_char, _name_loc: Loc, params_coun
         sb_appendf(output, c!("    str %s, [x29, -%zu]\n"), reg, below_index*8);
     }
 
-    for i in 0..body.len() {
-        let op = (*body)[i];
+    for op in body.iter() {
         match op.opcode {
             Op::Bogus => unreachable!("bogus-amogus"),
             Op::Return {arg} => {
@@ -335,7 +334,7 @@ pub unsafe fn generate_function(name: *const c_char, _name_loc: Loc, params_coun
                 };
                 for i in 0..reg_args_count {
                     let reg = (*REGISTERS)[i];
-                    load_arg_to_reg(*args.items.add(i), reg, output, op.loc, os);
+                    load_arg_to_reg(*args.at(i), reg, output, op.loc, os);
                 }
 
                 let stack_args_count = args.count - reg_args_count;
@@ -343,7 +342,7 @@ pub unsafe fn generate_function(name: *const c_char, _name_loc: Loc, params_coun
                 sb_appendf(output, c!("    sub sp, sp, %zu\n"), stack_args_size);
                 for i in reg_args_count..args.count {
                     let above_index = i - reg_args_count;
-                    load_arg_to_reg(*args.items.add(i), c!("x8"), output, op.loc, os);
+                    load_arg_to_reg(*args.at(i), c!("x8"), output, op.loc, os);
                     sb_appendf(output, c!("    str x8, [sp, %zu]\n"), above_index*8);
                 }
 
@@ -353,8 +352,7 @@ pub unsafe fn generate_function(name: *const c_char, _name_loc: Loc, params_coun
                 sb_appendf(output, c!("    add sp, sp, %zu\n"), stack_args_size);
             },
             Op::Asm {stmts} => {
-                for i in 0..stmts.count {
-                    let stmt = *stmts.items.add(i);
+                for stmt in stmts.iter() {
                     sb_appendf(output, c!("    %s\n"), stmt.line);
                 }
             }
@@ -395,34 +393,33 @@ pub unsafe fn generate_function(name: *const c_char, _name_loc: Loc, params_coun
     sb_appendf(output, c!("    ret\n"));
 }
 
-pub unsafe fn generate_funcs(output: *mut String_Builder, funcs: *const [Func], variadics: *const [(*const c_char, Variadic)], os: Os) {
+pub unsafe fn generate_funcs(output: *mut String_Builder, funcs: Array<Func>, variadics: Array<(*const c_char, Variadic)>, os: Os) {
     sb_appendf(output, c!(".text\n"));
-    for i in 0..funcs.len() {
-        generate_function((*funcs)[i].name, (*funcs)[i].name_loc, (*funcs)[i].params_count, (*funcs)[i].auto_vars_count, os, variadics, da_slice((*funcs)[i].body), output);
+    for func in funcs.iter() {
+        generate_function(func.name, func.name_loc, func.params_count, func.auto_vars_count, os, variadics, func.body, output);
     }
 }
 
-pub unsafe fn generate_data_section(output: *mut String_Builder, data: *const [u8]) {
-    if data.len() > 0 {
+pub unsafe fn generate_data_section(output: *mut String_Builder, data: Array<u8>) {
+    if data.count > 0 {
         sb_appendf(output, c!(".data\n"));
         sb_appendf(output, c!(".dat: .byte "));
-        for i in 0..data.len() {
+        for (i, byte) in data.iter().enumerate() {
             if i > 0 {
                 sb_appendf(output, c!(","));
             }
-            sb_appendf(output, c!("0x%02X"), (*data)[i] as c_uint);
+            sb_appendf(output, c!("0x%02X"), byte as c_uint);
         }
         sb_appendf(output, c!("\n"));
     }
 }
 
-pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Global], os: Os) {
-    if globals.len() > 0 {
+pub unsafe fn generate_globals(output: *mut String_Builder, globals: Array<Global>, os: Os) {
+    if globals.count > 0 {
         // TODO: consider splitting globals into bss and data sections,
         // depending on whether it's zero
         sb_appendf(output, c!(".data\n"));
-        for i in 0..globals.len() {
-            let global = (*globals)[i];
+        for global in globals.iter() {
             match os {
                 Os::Linux => {
                     sb_appendf(output, c!(".global %s\n"), global.name);
@@ -441,8 +438,8 @@ pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Glo
             if global.is_vec {
                 sb_appendf(output, c!("    .quad .+8\n"), global.name);
             }
-            for j in 0..global.values.count {
-                match *global.values.items.add(j) {
+            for value in global.values.iter() {
+                match value {
                     ImmediateValue::Literal(lit) => {
                         sb_appendf(output, c!("    .quad %zu\n"), lit);
                     }
@@ -469,9 +466,8 @@ pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Glo
     }
 }
 
-pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: *const [AsmFunc], os: Os) {
-    for i in 0..asm_funcs.len() {
-        let asm_func = (*asm_funcs)[i];
+pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: Array<AsmFunc>, os: Os) {
+    for asm_func in asm_funcs.iter() {
         match os {
             Os::Linux => {
                 sb_appendf(output, c!(".global %s\n"), asm_func.name);
@@ -485,8 +481,7 @@ pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: *const 
             }
             Os::Windows => missingf!(asm_func.name_loc, c!("AArch64 is not supported on windows\n")),
         }
-        for j in 0..asm_func.body.count {
-            let stmt = *asm_func.body.items.add(j);
+        for stmt in asm_func.body.iter() {
             sb_appendf(output, c!("    %s\n"), stmt.line);
         }
     }
@@ -572,10 +567,10 @@ pub unsafe fn generate_program(
 
     if debug { todo!("Debug information for aarch64") }
 
-    generate_funcs(output, da_slice((*program).funcs), da_slice((*program).variadics), os);
-    generate_asm_funcs(output, da_slice((*program).asm_funcs), os);
-    generate_globals(output, da_slice((*program). globals), os);
-    generate_data_section(output, da_slice((*program).data));
+    generate_funcs(output, (*program).funcs, (*program).variadics, os);
+    generate_asm_funcs(output, (*program).asm_funcs, os);
+    generate_globals(output, (*program).globals, os);
+    generate_data_section(output, (*program).data);
 
     let output_asm_path = temp_sprintf(c!("%s.s"), garbage_base);
     write_entire_file(output_asm_path, (*output).items as *const c_void, (*output).count)?;

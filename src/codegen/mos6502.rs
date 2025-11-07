@@ -238,8 +238,7 @@ pub struct External {
 }
 
 pub unsafe fn add_external(name: *const c_char, addr: u16, loc: Loc, asm: *mut Assembler) -> Option<()> {
-    for i in 0..(*asm).externals.count {
-        let ext = *(*asm).externals.items.add(i);
+    for ext in (*asm).externals.iter() {
         if strcmp(ext.name, name) == 0 {
             diagf!(loc,     c!("ERROR: redefinition of name `%s`\n"), name);
             diagf!(ext.loc, c!("INFO: previously defined here\n"));
@@ -273,7 +272,7 @@ pub unsafe fn write_word(out: *mut String_Builder, word: u16) {
     write_byte(out, (word >> 8) as u8);
 }
 pub unsafe fn write_byte_at(out: *mut String_Builder, byte: u8, addr: u16) {
-    *((*out).items.add(addr as usize)) = byte as c_char;
+    *((*out).at(addr as usize)) = byte as c_char;
 }
 pub unsafe fn write_word_at(out: *mut String_Builder, word: u16, addr: u16) {
     write_byte_at(out, word as u8, addr);
@@ -326,10 +325,10 @@ pub unsafe fn create_address_label_here(out: *const String_Builder, asm: *mut As
 
 // TODO: inform the caller, that `addr' is relative to code_start
 pub unsafe fn link_address_label(label: usize, addr: u16, asm: *mut Assembler) {
-    *(*asm).addresses.items.add(label) = addr;
+    *(*asm).addresses.at(label) = addr;
 }
 pub unsafe fn link_address_label_here(label: usize, out: *const String_Builder, asm: *mut Assembler) {
-    *(*asm).addresses.items.add(label) = (*out).count as u16;
+    *(*asm).addresses.at(label) = (*out).count as u16;
 }
 
 pub unsafe fn load_auto_var(out: *mut String_Builder, index: usize, asm: *mut Assembler) {
@@ -819,7 +818,7 @@ mod ops {
 }
 
 pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usize, auto_vars_count: usize,
-                                body: *const [OpWithLocation], out: *mut String_Builder,
+                                body: Array<OpWithLocation>, out: *mut String_Builder,
                                 asm: *mut Assembler) {
     (*asm).frame_sz = 0;
     let fun_addr = (*out).count as u16;
@@ -827,7 +826,7 @@ pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usi
 
     // prepare function labels for each op and the end of the function
     let mut op_addresses: Array<usize> = zeroed();
-    for _ in 0..=body.len() {
+    for _ in 0..=body.count {
         let idx = (*asm).addresses.count;
         da_append(&mut op_addresses, idx);
 
@@ -860,11 +859,10 @@ pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usi
         instr16(out, STA, ABS_X, STACK_PAGE + stack_size as u16 - 2*i);
     }
 
-    for i in 0..body.len() {
-        let addr_idx = *op_addresses.items.add(i);
-        *(*asm).addresses.items.add(addr_idx) = (*out).count as u16; // update op address
+    for (i, op) in body.iter().enumerate() {
+        let addr_idx = *op_addresses.at(i);
+        *(*asm).addresses.at(addr_idx) = (*out).count as u16; // update op address
 
-        let op = (*body)[i];
         match op.opcode {
             Op::Bogus => unreachable!("bogus-amogus"),
             Op::Return {arg} => {
@@ -874,7 +872,7 @@ pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usi
 
                 // jump to ret statement
                 instr0(out, JMP, ABS);
-                add_reloc(out, RelocationKind::Address{idx: *op_addresses.items.add(body.len()),
+                add_reloc(out, RelocationKind::Address{idx: *op_addresses.at(body.count),
                                                        relative: false}, asm);
             },
             Op::Store {index, arg} => {
@@ -1283,8 +1281,8 @@ pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usi
                     }
                 }
 
-                for i in (0..args.count).rev() {
-                    load_arg(*args.items.add(i), op.loc, out, asm);
+                for (i, arg) in args.iter().enumerate().rev() {
+                    load_arg(arg, op.loc, out, asm);
                     // first arg in Y:A to be compatible with wozmon routines
                     if i != 0 {
                         push16(out, asm);
@@ -1323,8 +1321,7 @@ pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usi
                 store_auto(out, result, asm);
             },
             Op::Asm {stmts} => {
-                for i in 0..stmts.count {
-                    let stmt = *stmts.items.add(i);
+                for stmt in stmts.iter() {
                     assemble_statement(out, stmt.line, stmt.loc, asm);
                 }
             },
@@ -1382,8 +1379,8 @@ pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usi
     instr8(out, LDA, IMM, 0);
     instr(out, TAY);
 
-    let addr_idx = *op_addresses.items.add(body.len());
-    *(*asm).addresses.items.add(addr_idx) = (*out).count as u16;
+    let addr_idx = *op_addresses.at(body.count);
+    *(*asm).addresses.at(addr_idx) = (*out).count as u16;
 
     if stack_size > 0 {
         // seriously... we don't have enough registers to save A to...
@@ -1394,15 +1391,14 @@ pub unsafe fn generate_function(name: *const c_char, loc: Loc, params_count: usi
     instr(out, RTS);
 }
 
-pub unsafe fn generate_funcs(out: *mut String_Builder, funcs: *const [Func], asm: *mut Assembler) {
-    for i in 0..funcs.len() {
-        generate_function((*funcs)[i].name, (*funcs)[i].name_loc, (*funcs)[i].params_count, (*funcs)[i].auto_vars_count, da_slice((*funcs)[i].body), out, asm);
+pub unsafe fn generate_funcs(out: *mut String_Builder, funcs: Array<Func>, asm: *mut Assembler) {
+    for func in funcs.iter() {
+        generate_function(func.name, func.name_loc, func.params_count, func.auto_vars_count, func.body, out, asm);
     }
 }
 
 pub unsafe fn apply_relocations(out: *mut String_Builder, data_start: u16, asm: *mut Assembler) {
-    'reloc_loop: for i in 0..(*asm).relocs.count {
-        let reloc = *(*asm).relocs.items.add(i);
+    'reloc_loop: for reloc in (*asm).relocs.iter() {
         let caddr = reloc.addr;
         match reloc.kind {
             RelocationKind::DataOffset{off, byte} => {
@@ -1414,8 +1410,7 @@ pub unsafe fn apply_relocations(out: *mut String_Builder, data_start: u16, asm: 
                 }
             },
             RelocationKind::Label{func_name: name, label} => {
-                for i in 0..(*asm).op_labels.count {
-                    let op_label = *(*asm).op_labels.items.add(i);
+                for op_label in (*asm).op_labels.iter() {
                     if strcmp(op_label.func_name, name) == 0 && op_label.label == label {
                         write_word_at(out, (*asm).code_start + op_label.addr, caddr);
                         continue 'reloc_loop;
@@ -1425,8 +1420,7 @@ pub unsafe fn apply_relocations(out: *mut String_Builder, data_start: u16, asm: 
                 unreachable!();
             },
             RelocationKind::External{name, offset, byte, relative} => {
-                for i in 0..(*asm).externals.count {
-                    let label = *(*asm).externals.items.add(i);
+                for label in (*asm).externals.iter() {
                     if strcmp(label.name, name) == 0 {
                         let faddr = (*asm).code_start + label.addr + offset as u16;
                         if relative {
@@ -1446,40 +1440,36 @@ pub unsafe fn apply_relocations(out: *mut String_Builder, data_start: u16, asm: 
                 unreachable!();
             },
             RelocationKind::Address{idx, relative: true} => {
-                let jaddr = *(*asm).addresses.items.add(idx);
+                let jaddr = *(*asm).addresses.at(idx);
                 let rel: i16 = jaddr as i16 - (caddr + 1) as i16;
                 assert!(rel < 128 && rel >= -128);
                 write_byte_at(out, rel as u8, caddr);
             },
             RelocationKind::Address{idx, relative: false} => {
-                let saddr = *(*asm).addresses.items.add(idx) + (*asm).code_start;
+                let saddr = *(*asm).addresses.at(idx) + (*asm).code_start;
                 write_word_at(out, saddr, caddr);
             },
         }
     }
 }
 
-pub unsafe fn generate_extrns(_out: *mut String_Builder, extrns: *const [*const c_char],
-                              funcs: *const [Func], globals: *const [Global],
-                              asm_funcs: *const [AsmFunc], _asm: *mut Assembler) {
-    'skip_function_or_global: for i in 0..extrns.len() {
+pub unsafe fn generate_extrns(_out: *mut String_Builder, extrns: Array<*const c_char>,
+                              funcs: Array<Func>, globals: Array<Global>,
+                              asm_funcs: Array<AsmFunc>, _asm: *mut Assembler) {
+    'skip_function_or_global: for name in extrns.iter() {
         // assemble a few "stdlib" functions which can't be programmed in B
-        let name = (*extrns)[i];
-        for j in 0..funcs.len() {
-            let func = (*funcs)[j].name;
-            if strcmp(func, name) == 0 {
+        for func in funcs.iter() {
+            if strcmp(func.name, name) == 0 {
                 continue 'skip_function_or_global
             }
         }
-        for j in 0..globals.len() {
-            let global = (*globals)[j].name;
-            if strcmp(global, name) == 0 {
+        for global in globals.iter() {
+            if strcmp(global.name, name) == 0 {
                 continue 'skip_function_or_global
             }
         }
-        for j in 0..asm_funcs.len() {
-            let func = (*asm_funcs)[j].name;
-            if strcmp(func, name) == 0 {
+        for func in asm_funcs.iter() {
+            if strcmp(func.name, name) == 0 {
                 continue 'skip_function_or_global
             }
         }
@@ -1489,9 +1479,8 @@ pub unsafe fn generate_extrns(_out: *mut String_Builder, extrns: *const [*const 
     }
 }
 
-pub unsafe fn generate_globals(out: *mut String_Builder, globals: *mut [Global], asm: *mut Assembler) {
-    for i in 0..globals.len() {
-        let global = (*globals)[i];
+pub unsafe fn generate_globals(out: *mut String_Builder, globals: Array<Global>, asm: *mut Assembler) {
+    for global in globals.iter() {
         add_external(global.name, (*out).count as u16, global.name_loc, asm);
 
         if global.is_vec {
@@ -1499,8 +1488,8 @@ pub unsafe fn generate_globals(out: *mut String_Builder, globals: *mut [Global],
             add_reloc(out, RelocationKind::Address{idx: address, relative: false}, asm);
             link_address_label_here(address, out, asm);
         }
-        for j in 0..global.values.count {
-            match *global.values.items.add(j) {
+        for value in global.values.iter() {
+            match value {
                 ImmediateValue::Literal(lit) => write_word(out, lit as u16),
                 ImmediateValue::Name(name) =>
                     add_reloc(out, RelocationKind::External{name, byte: Byte::Both, offset: 0, relative: false}, asm),
@@ -1516,9 +1505,9 @@ pub unsafe fn generate_globals(out: *mut String_Builder, globals: *mut [Global],
     }
 }
 
-pub unsafe fn generate_data_section(out: *mut String_Builder, data: *const [u8]) {
-    for i in 0..data.len() {
-        write_byte(out, (*data)[i]);
+pub unsafe fn generate_data_section(out: *mut String_Builder, data: Array<u8>) {
+    for byte in data.iter() {
+        write_byte(out, byte);
     }
 }
 
@@ -1529,16 +1518,13 @@ pub unsafe fn generate_entry(out: *mut String_Builder, asm: *mut Assembler) {
     instr16(out, JMP, IND, 0xFFFC);
 }
 
-pub unsafe fn generate_asm_funcs(out: *mut String_Builder, asm_funcs: *const [AsmFunc],
+pub unsafe fn generate_asm_funcs(out: *mut String_Builder, asm_funcs: Array<AsmFunc>,
                                  asm: *mut Assembler) {
-    for i in 0..asm_funcs.len() {
-        let asm_func = (*asm_funcs)[i];
-
+    for asm_func in asm_funcs.iter() {
         let fun_addr = (*out).count as u16;
         add_external(asm_func.name, fun_addr, asm_func.name_loc, asm);
 
-        for j in 0..asm_func.body.count {
-            let stmt = *asm_func.body.items.add(j);
+        for stmt in asm_func.body.iter() {
             assemble_statement(out, stmt.line, stmt.loc, asm);
         }
     }
@@ -1611,13 +1597,13 @@ pub unsafe fn generate_program(
     generate_entry(out, &mut asm);
     asm.code_start = (*gen).load_offset as u16;
 
-    generate_funcs(out, da_slice((*p).funcs), &mut asm);
-    generate_asm_funcs(out, da_slice((*p).asm_funcs), &mut asm);
-    generate_extrns(out, da_slice((*p).extrns), da_slice((*p).funcs), da_slice((*p).globals), da_slice((*p).asm_funcs), &mut asm);
+    generate_funcs(out, (*p).funcs, &mut asm);
+    generate_asm_funcs(out, (*p).asm_funcs, &mut asm);
+    generate_extrns(out, (*p).extrns, (*p).funcs, (*p).globals, (*p).asm_funcs, &mut asm);
 
     let data_start = (*gen).load_offset as u16 + (*out).count as u16;
-    generate_data_section(out, da_slice((*p).data));
-    generate_globals(out, da_slice((*p).globals), &mut asm);
+    generate_data_section(out, (*p).data);
+    generate_globals(out, (*p).globals, &mut asm);
 
     log(Log_Level::INFO, c!("Generated size: 0x%x"), (*out).count as c_uint);
     apply_relocations(out, data_start, &mut asm);

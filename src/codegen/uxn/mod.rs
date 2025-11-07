@@ -56,10 +56,9 @@ pub enum PatchKind {
 }
 
 pub unsafe fn get_or_create_label_by_name(a: *mut Assembler, name: *const c_char) -> usize {
-    for i in 0..(*a).named_labels.count {
-        let named_label = (*a).named_labels.items.add(i);
-        if strcmp((*named_label).name, name) == 0 {
-            return (*named_label).label;
+    for named_label in (*a).named_labels.iter() {
+        if strcmp(named_label.name, name) == 0 {
+            return named_label.label;
         }
     }
     let new_label = create_label(a);
@@ -75,16 +74,14 @@ pub unsafe fn create_label(a: *mut Assembler) -> usize {
 }
 
 pub unsafe fn link_label(a: *mut Assembler, label: usize, addr: usize) {
-    *(*a).resolved_addresses.items.add(label) = addr as u16;
+    *(*a).resolved_addresses.at(label) = addr as u16;
 }
 
 pub unsafe fn apply_patches(output: *mut String_Builder, a: *mut Assembler) -> Option<()> {
-    for i in 0..(*a).patches.count {
-        let patch = *(*a).patches.items.add(i);
-        let addr = *(*a).resolved_addresses.items.add(patch.label);
+    for patch in (*a).patches.iter() {
+        let addr = *(*a).resolved_addresses.at(patch.label);
         if addr == 0 {
-            for j in 0..(*a).named_labels.count {
-                let named_label = *(*a).named_labels.items.add(j);
+            for named_label in (*a).named_labels.iter() {
                 if named_label.label == patch.label {
                     log(Log_Level::ERROR, c!("uxn: Label '%s' was never linked"), named_label.name);
                     return None;
@@ -100,7 +97,7 @@ pub unsafe fn apply_patches(output: *mut String_Builder, a: *mut Assembler) -> O
             PatchKind::UpperRelative => ((addr + offset).wrapping_sub(patch.addr).wrapping_sub(2) >> 8) & 0xff,
             PatchKind::LowerRelative => ((addr + offset).wrapping_sub(patch.addr).wrapping_sub(1)) & 0xff,
         };
-        *(*output).items.add(patch.addr as usize) = byte as c_char;
+        *(*output).at(patch.addr as usize) = byte as c_char;
     }
     Some(())
 }
@@ -109,11 +106,10 @@ const SP: u8 = 0;
 const BP: u8 = 2;
 const FIRST_ARG: u8 = 4;
 
-pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: *const [AsmFunc], assembler: *mut Assembler) -> Option<()> {
-    for i in 0..asm_funcs.len() {
-        let asm_func = (*asm_funcs)[i];
+pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: Array<AsmFunc>, assembler: *mut Assembler) -> Option<()> {
+    for asm_func in asm_funcs.iter() {
         link_label(assembler, get_or_create_label_by_name(assembler, asm_func.name), (*output).count);
-        process_asm_statements(output, da_slice(asm_func.body), assembler)?;
+        process_asm_statements(output, asm_func.body, assembler)?;
     }
     Some(())
 }
@@ -236,9 +232,8 @@ pub unsafe fn generate_program(
     write_lit_stz2(output, SP);
     // call main or _start, _start having a priority
     let mut main_proc = c!("main");
-    for i in 0..(*program).funcs.count {
-        let name = (*(*program).funcs.items.add(i)).name;
-        if strcmp(name, c!("_start")) == 0 {
+    for func in (*program).funcs.iter() {
+        if strcmp(func.name, c!("_start")) == 0 {
             main_proc = c!("_start");
             break;
         }
@@ -253,11 +248,11 @@ pub unsafe fn generate_program(
     write_label_abs(output, vector_return_label, &mut assembler, 0);
     write_op(output, UxnOp::BRK);
 
-    generate_funcs(output, da_slice((*program).funcs), &mut assembler)?;
-    generate_asm_funcs(output, da_slice((*program).asm_funcs), &mut assembler)?;
-    generate_extrns(da_slice((*program).extrns), da_slice((*program).funcs), da_slice((*program).asm_funcs), da_slice((*program).globals))?;
-    generate_data_section(output, da_slice((*program).data), &mut assembler);
-    generate_globals(output, da_slice((*program).globals), &mut assembler);
+    generate_funcs(output, (*program).funcs, &mut assembler)?;
+    generate_asm_funcs(output, (*program).asm_funcs, &mut assembler)?;
+    generate_extrns((*program).extrns, (*program).funcs, (*program).asm_funcs, (*program).globals)?;
+    generate_data_section(output, (*program).data, &mut assembler);
+    generate_globals(output, (*program).globals, &mut assembler);
 
     apply_patches(output, &mut assembler)?;
 
@@ -278,14 +273,14 @@ pub unsafe fn run_program(
     Some(())
 }
 
-pub unsafe fn generate_funcs(output: *mut String_Builder, funcs: *const [Func], assembler: &mut Assembler) -> Option<()> {
-    for i in 0..funcs.len() {
-        generate_function((*funcs)[i].name, (*funcs)[i].name_loc, (*funcs)[i].params_count, (*funcs)[i].auto_vars_count, da_slice((*funcs)[i].body), output, assembler)?;
+pub unsafe fn generate_funcs(output: *mut String_Builder, funcs: Array<Func>, assembler: &mut Assembler) -> Option<()> {
+    for func in funcs.iter() {
+        generate_function(func.name, func.name_loc, func.params_count, func.auto_vars_count, func.body, output, assembler)?;
     }
     Some(())
 }
 
-pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, params_count: usize, auto_vars_count: usize, body: *const [OpWithLocation], output: *mut String_Builder, assembler: *mut Assembler) -> Option<()> {
+pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, params_count: usize, auto_vars_count: usize, body: Array<OpWithLocation>, output: *mut String_Builder, assembler: *mut Assembler) -> Option<()> {
     link_label(assembler, get_or_create_label_by_name(assembler, name), (*output).count);
 
     const MAX_ARGS: usize = (256 - FIRST_ARG as usize) / 2;
@@ -321,8 +316,7 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, params_count
 
     // prepare our labels for each IR label
     let mut labels: Array<usize> = zeroed();
-    for i in 0..body.len() {
-        let op = (*body)[i];
+    for op in body.iter() {
         match op.opcode {
             Op::Label {..} => {
                 da_append(&mut labels, create_label(assembler));
@@ -332,8 +326,7 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, params_count
     }
 
     // emit code
-    for i in 0..body.len() {
-        let op = (*body)[i];
+    for op in body.iter() {
         match op.opcode {
             Op::Bogus => unreachable!("bogus-amogus"),
             Op::UnaryNot {result, arg} => {
@@ -594,8 +587,8 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, params_count
                 if args.count > MAX_ARGS.into() {
                     missingf!(op.loc, c!("Too many function call arguments. We support only %d but %zu were provided\n"), MAX_ARGS, args.count);
                 }
-                for i in 0..args.count {
-                    load_arg(*args.items.add(i), op.loc, output, assembler);
+                for (i, arg) in args.iter().enumerate() {
+                    load_arg(arg, op.loc, output, assembler);
                     write_lit_stz2(output, FIRST_ARG + (i as u8) * 2)
                 }
 
@@ -604,21 +597,21 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, params_count
                 store_auto(output, result);
             }
             Op::Asm {stmts} => {
-                process_asm_statements(output, da_slice(stmts), assembler)?;
+                process_asm_statements(output, stmts, assembler)?;
             }
             Op::Label {label} => {
-                link_label(assembler, *labels.items.add(label), (*output).count);
+                link_label(assembler, *labels.at(label), (*output).count);
             }
             Op::JmpLabel {label} => {
                 write_op(output, UxnOp::JMI);
-                write_label_rel(output, *labels.items.add(label), assembler, 0);
+                write_label_rel(output, *labels.at(label), assembler, 0);
             }
             Op::JmpIfNotLabel {label, arg} => {
                 load_arg(arg, op.loc, output, assembler);
                 write_lit2(output, 0);
                 write_op(output, UxnOp::EQU2);
                 write_op(output, UxnOp::JCI);
-                write_label_rel(output, *labels.items.add(label), assembler, 0);
+                write_label_rel(output, *labels.at(label), assembler, 0);
             }
             Op::Return {arg} => {
                 // Put return value in the FIRST_ARG
@@ -820,25 +813,21 @@ pub unsafe fn store_auto(output: *mut String_Builder, index: usize) {
     write_op(output, UxnOp::STA2);
 }
 
-pub unsafe fn generate_extrns(extrns: *const [*const c_char], funcs: *const [Func], asm_funcs: *const[AsmFunc], globals: *const [Global]) -> Option<()> {
-    'skip_function_or_global: for i in 0..extrns.len() {
+pub unsafe fn generate_extrns(extrns: Array<*const c_char>, funcs: Array<Func>, asm_funcs: Array<AsmFunc>, globals: Array<Global>) -> Option<()> {
+    'skip_function_or_global: for name in extrns.iter() {
         // assemble a few "stdlib" functions which can't be programmed in B
-        let name = (*extrns)[i];
-        for j in 0..funcs.len() {
-            let func = (*funcs)[j];
+        for func in funcs.iter() {
             if strcmp(func.name, name) == 0 {
                 continue 'skip_function_or_global
             }
         }
-        for j in 0..asm_funcs.len() {
-            let func = (*asm_funcs)[j];
+        for func in asm_funcs.iter() {
             if strcmp(func.name, name) == 0 {
                 continue 'skip_function_or_global
             }
         }
-        for j in 0..globals.len() {
-            let global = (*globals)[j].name;
-            if strcmp(global, name) == 0 {
+        for global in globals.iter() {
+            if strcmp(global.name, name) == 0 {
                 continue 'skip_function_or_global
             }
         }
@@ -848,17 +837,16 @@ pub unsafe fn generate_extrns(extrns: *const [*const c_char], funcs: *const [Fun
     Some(())
 }
 
-pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Global], assembler: *mut Assembler) {
-    for i in 0..globals.len() {
-        let global = (*globals)[i];
+pub unsafe fn generate_globals(output: *mut String_Builder, globals: Array<Global>, assembler: *mut Assembler) {
+    for global in globals.iter() {
         link_label(assembler, get_or_create_label_by_name(assembler, global.name), (*output).count);
         if global.is_vec {
             let label = create_label(assembler);
             write_label_abs(output, label, assembler, 0);
             link_label(assembler, label, (*output).count);
         }
-        for j in 0..global.values.count {
-            match *global.values.items.add(j) {
+        for value in global.values.iter() {
+            match value {
                 ImmediateValue::Literal(lit) => {
                     write_short(output, lit as u16);
                 }
@@ -876,10 +864,10 @@ pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Glo
     }
 }
 
-pub unsafe fn generate_data_section(output: *mut String_Builder, data: *const [u8], assembler: *mut Assembler) {
+pub unsafe fn generate_data_section(output: *mut String_Builder, data: Array<u8>, assembler: *mut Assembler) {
     link_label(assembler, (*assembler).data_section_label, (*output).count);
-    for i in 0..data.len() {
-        write_byte(output, (*data)[i]);
+    for byte in data.iter() {
+        write_byte(output, byte);
     }
 }
 
@@ -1218,9 +1206,8 @@ pub unsafe fn has_immediate(op: UxnOp) -> bool {
     has_byte_immediate(op) || has_short_immediate(op)
 }
 
-pub unsafe fn process_asm_statements(output: *mut String_Builder, asm_stmts: *const [AsmStmt], assembler: *mut Assembler) -> Option<()> {
-    for i in 0..asm_stmts.len() {
-        let asm_stmt = (*asm_stmts)[i];
+pub unsafe fn process_asm_statements(output: *mut String_Builder, asm_stmts: Array<AsmStmt>, assembler: *mut Assembler) -> Option<()> {
+    for asm_stmt in asm_stmts.iter() {
         process_asm_statement(output, asm_stmt, assembler)?;
     }
     Some(())

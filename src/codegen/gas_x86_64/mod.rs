@@ -56,7 +56,7 @@ pub unsafe fn load_arg_to_reg(arg: Arg, reg: *const c_char,output: *mut String_B
     };
 }
 
-pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: usize, params_count: usize, auto_vars_count: usize, body: *const [OpWithLocation], scope_events: *const [ScopeEvent], debug: bool, output: *mut String_Builder, os: Os) {
+pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: usize, params_count: usize, auto_vars_count: usize, body: Array<OpWithLocation>, scope_events: Array<ScopeEvent>, debug: bool, output: *mut String_Builder, os: Os) {
     let stack_size = align_bytes(auto_vars_count * 8, 16);
     match os {
         Os::Linux | Os::Windows => {
@@ -112,15 +112,13 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: 
     }
 
     let mut proccessed_scope_events = 0;
-    for i in 0..body.len() {
-        let op = (*body)[i];
-
+    for op in body.iter() {
         if debug {
             sb_appendf(output, c!("    .loc %lld %lld\n"), func_index, op.loc.line_number);
 
             for j in proccessed_scope_events..op.scope_events_count {
                 // TODO: duplicate code
-                match (*scope_events)[j] {
+                match *scope_events.at(j) {
                     ScopeEvent::Declare    {  ..   } => {}
                     ScopeEvent::BlockBegin { index } => {
                         match os {
@@ -228,7 +226,7 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: 
                 let reg_args_count = cmp::min(args.count, registers.len());
                 for i in 0..reg_args_count {
                     let reg = (*registers)[i];
-                    load_arg_to_reg(*args.items.add(i), reg, output, os);
+                    load_arg_to_reg(*args.at(i), reg, output, os);
                 }
 
                 let stack_args_count = args.count - reg_args_count;
@@ -236,7 +234,7 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: 
                 if stack_args_count > 0 {
                     sb_appendf(output, c!("    subq $%zu, %%rsp\n"), stack_args_size);
                     for i in 0..stack_args_count {
-                        load_arg_to_reg(*args.items.add(reg_args_count + i), c!("rax"), output, os);
+                        load_arg_to_reg(*args.at(reg_args_count + i), c!("rax"), output, os);
                         sb_appendf(output, c!("    movq %%rax, %zu(%%rsp)\n"), i * 8);
                     }
                 }
@@ -264,8 +262,7 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: 
                 sb_appendf(output, c!("    movq %%rax, -%zu(%%rbp)\n"), result * 8);
             }
             Op::Asm { stmts } => {
-                for i in 0..stmts.count {
-                    let stmt = *stmts.items.add(i);
+                for stmt in stmts.iter() {
                     sb_appendf(output, c!("    %s\n"), stmt.line);
                 }
             }
@@ -310,9 +307,9 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: 
             Os::Darwin              => sb_appendf(output, c!( "L%s_end:\n"), name),
         };
 
-        for i in proccessed_scope_events..scope_events.len() {
+        for i in proccessed_scope_events..scope_events.count {
             // TODO: duplicate code
-            match (*scope_events)[i] {
+            match *scope_events.at(i) {
                 ScopeEvent::Declare    {  ..   } => {}
                 ScopeEvent::BlockBegin { index } => {
                     match os {
@@ -331,16 +328,14 @@ pub unsafe fn generate_function(name: *const c_char, name_loc: Loc, func_index: 
     }
 }
 
-pub unsafe fn generate_funcs(output: *mut String_Builder, funcs: *const [Func], debug: bool, os: Os) {
-    for i in 0..funcs.len() {
-        let func = (*funcs)[i];
-        generate_function(func.name, func.name_loc, i, func.params_count, func.auto_vars_count, da_slice(func.body), da_slice(func.scope_events), debug, output, os);
+pub unsafe fn generate_funcs(output: *mut String_Builder, funcs: Array<Func>, debug: bool, os: Os) {
+    for (i, func) in funcs.iter().enumerate() {
+        generate_function(func.name, func.name_loc, i, func.params_count, func.auto_vars_count, func.body, func.scope_events, debug, output, os);
     }
 }
 
-pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: *const [AsmFunc], os: Os) {
-    for i in 0..asm_funcs.len() {
-        let asm_func = (*asm_funcs)[i];
+pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: Array<AsmFunc>, os: Os) {
+    for asm_func in asm_funcs.iter() {
         match os {
             Os::Linux | Os::Windows => {
                 sb_appendf(output, c!(".global %s\n"), asm_func.name);
@@ -353,16 +348,14 @@ pub unsafe fn generate_asm_funcs(output: *mut String_Builder, asm_funcs: *const 
                 sb_appendf(output, c!("_%s:\n"), asm_func.name);
             }
         }
-        for j in 0..asm_func.body.count {
-            let stmt = *asm_func.body.items.add(j);
+        for stmt in asm_func.body.iter() {
             sb_appendf(output, c!("    %s\n"), stmt.line);
         }
     }
 }
 
-pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Global], os: Os) {
-    for i in 0..globals.len() {
-        let global = (*globals)[i];
+pub unsafe fn generate_globals(output: *mut String_Builder, globals: Array<Global>, os: Os) {
+    for global in globals.iter() {
         match os {
             Os::Linux | Os::Windows => {
                 sb_appendf(output, c!(".global %s\n"), global.name);
@@ -382,11 +375,11 @@ pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Glo
 
         if global.values.count > 0 {
             sb_appendf(output, c!(".quad "));
-            for j in 0..global.values.count {
+            for (j, value) in global.values.iter().enumerate() {
                 if j > 0 {
                     sb_appendf(output, c!(","));
                 }
-                match *global.values.items.add(j) {
+                match value {
                     ImmediateValue::Literal(lit)       => sb_appendf(output, c!("0x%llX"), lit),
                     ImmediateValue::Name(name)         => match os {
                         Os::Linux | Os::Windows => sb_appendf(output, c!("%s"), name),
@@ -406,14 +399,14 @@ pub unsafe fn generate_globals(output: *mut String_Builder, globals: *const [Glo
     }
 }
 
-pub unsafe fn generate_data_section(output: *mut String_Builder, data: *const [u8]) {
-    if data.len() > 0 {
+pub unsafe fn generate_data_section(output: *mut String_Builder, data: Array<u8>) {
+    if data.count > 0 {
         sb_appendf(output, c!("dat: .byte "));
-        for i in 0..data.len() {
+        for (i, byte) in data.iter().enumerate() {
             if i > 0 {
                 sb_appendf(output, c!(","));
             }
-            sb_appendf(output, c!("0x%02X"), (*data)[i] as c_uint);
+            sb_appendf(output, c!("0x%02X"), byte as c_uint);
         }
         sb_appendf(output, c!("\n"));
     }
@@ -557,8 +550,7 @@ pub unsafe fn generate_debuginfo(output: *mut String_Builder, funcs: Array<Func>
 }
 
 pub unsafe fn generate_globals_debuginfo(output: *mut String_Builder, globals: Array<Global>, os: Os) {
-    for i in 0..globals.count {
-        let global = *globals.items.add(i);
+    for global in globals.iter() {
         sb_appendf(output, c!(".uleb128 %lld\n"), dwarf::TEMPLATE_variable);
         sb_appendf(output, c!(".string \"%s\"\n"), global.name);
         sb_appendf(output, c!(".long debug_info_word_type_offset\n"));
@@ -584,9 +576,7 @@ pub unsafe fn sleb128_length(mut n: i64) -> u64 {
 }
 
 pub unsafe fn generate_funcs_debuginfo(output: *mut String_Builder, funcs: Array<Func>, os: Os) {
-    for i in 0..funcs.count {
-        let func = *funcs.items.add(i);
-
+    for func in funcs.iter() {
         sb_appendf(output, c!(".uleb128 %lld\n"), dwarf::TEMPLATE_function);
         sb_appendf(output, c!(".string \"%s\"\n"), func.name);
         sb_appendf(output, c!(".quad %s\n"), func.name);
@@ -597,8 +587,8 @@ pub unsafe fn generate_funcs_debuginfo(output: *mut String_Builder, funcs: Array
         sb_appendf(output, c!(".uleb128 0x1\n")); // .byte (1) = 1
         sb_appendf(output, c!(".byte %lld\n"), dwarf::OP_call_frame_cfa);
 
-        for j in 0..func.scope_events.count {
-            match *func.scope_events.items.add(j) {
+        for event in func.scope_events.iter() {
+            match event {
                 ScopeEvent::Declare { name, index } => {
                     sb_appendf(output, c!(".uleb128 %lld\n"), dwarf::TEMPLATE_variable);
                     sb_appendf(output, c!(".string \"%s\"\n"), name);
@@ -720,14 +710,14 @@ pub unsafe fn generate_program(
         Os::Darwin => sb_appendf(output, c!(".text\n")),
         Os::Linux | Os::Windows => sb_appendf(output, c!(".section .text\n")),
     };
-    generate_funcs(output, da_slice((*program).funcs), debug, os);
-    generate_asm_funcs(output, da_slice((*program).asm_funcs), os);
+    generate_funcs(output, (*program).funcs, debug, os);
+    generate_asm_funcs(output, (*program).asm_funcs, os);
     match os {
         Os::Darwin => sb_appendf(output, c!(".data\n")),
         Os::Linux | Os::Windows => sb_appendf(output, c!(".section .data\n")),
     };
-    generate_data_section(output, da_slice((*program).data));
-    generate_globals(output, da_slice((*program).globals), os);
+    generate_data_section(output, (*program).data);
+    generate_globals(output, (*program).globals, os);
 
     let output_asm_path = temp_sprintf(c!("%s.s"), garbage_base);
     write_entire_file(output_asm_path, (*output).items as *const c_void, (*output).count)?;
